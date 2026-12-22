@@ -1,0 +1,75 @@
+name: MBS
+options:
+  bundleIdPrefix: com.mbs
+  deploymentTarget:
+    macOS: "15.0"
+  xcodeVersion: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    ENABLE_HARDENED_RUNTIME: NO
+    ENABLE_DEBUG_DYLIB: NO
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGNING_ALLOWED: YES
+    PRODUCT_NAME: MBS
+
+targets:
+  MBS:
+    type: application
+    platform: macOS
+    sources:
+      - path: MBS
+        excludes:
+          - "**/*.md"
+    info:
+      path: MBS/Info.plist
+      properties:
+        CFBundleDisplayName: MBS
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        LSMinimumSystemVersion: "15.0"
+        LSUIElement: false
+        NSMicrophoneUsageDescription: "MBS нужен доступ к микрофону для записи голоса вместе с экраном."
+        NSScreenCaptureUsageDescription: "MBS нужен доступ к записи экрана и системного звука."
+        NSAudioCaptureUsageDescription: "MBS нужен доступ к записи системного звука вместе с экраном."
+        NSHighResolutionCapable: true
+    entitlements:
+      path: MBS/MBS.entitlements
+      properties:
+        com.apple.security.device.audio-input: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mbs.recorder
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        COMBINE_HIDPI_IMAGES: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: "public.app-category.utilities"
+    dependencies:
+      - sdk: ScreenCaptureKit.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreMedia.framework
+      - sdk: CoreAudio.framework
+      - sdk: AudioToolbox.framework
+      - sdk: VideoToolbox.framework
+      - sdk: Metal.framework
+      - sdk: CoreImage.framework
+      - sdk: Accelerate.framework
+      - sdk: Carbon.framework
+      - sdk: ServiceManagement.framework
+
+  MBSTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: MBSTests
+    dependencies:
+      - target: MBS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mbs.recorder.tests
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_MODULE_NAME: MBSTests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/MBS.app/Contents/MacOS/MBS"
+        BUNDLE_LOADER: "$(TEST_HOST)"

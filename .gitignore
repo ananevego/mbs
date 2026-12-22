@@ -1,0 +1,16 @@
+# Build artifacts & Xcode user state
+.build/
+DerivedData/
+*.xcuserstate
+**/xcuserdata/
+*.dSYM
+*.ipa
+*.app
+*.profraw
+
+# macOS & local files
+.DS_Store
+*.swp
+*~
+.env
+.env.*
