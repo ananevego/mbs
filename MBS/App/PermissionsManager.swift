@@ -10,9 +10,14 @@ import Observation
 public final class PermissionsManager {
     public private(set) var hasScreenRecordingPermission: Bool = false
     public private(set) var microphoneStatus: AVAuthorizationStatus = .notDetermined
+    public private(set) var cameraStatus: AVAuthorizationStatus = .notDetermined
 
     public var hasMicrophonePermission: Bool {
         microphoneStatus == .authorized
+    }
+
+    public var hasCameraPermission: Bool {
+        cameraStatus == .authorized
     }
 
     public init() {
@@ -22,7 +27,8 @@ public final class PermissionsManager {
     public func refresh() {
         hasScreenRecordingPermission = CGPreflightScreenCaptureAccess()
         microphoneStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        MBSLog.permissions.info("Permissions refreshed: screen=\(self.hasScreenRecordingPermission), micRaw=\(self.microphoneStatus.rawValue)")
+        cameraStatus = AVCaptureDevice.authorizationStatus(for: .video)
+        MBSLog.permissions.info("Permissions refreshed: screen=\(self.hasScreenRecordingPermission), micRaw=\(self.microphoneStatus.rawValue), camRaw=\(self.cameraStatus.rawValue)")
     }
 
     /// Probes ScreenCaptureKit directly when `CGPreflightScreenCaptureAccess()` returns false
@@ -82,6 +88,31 @@ public final class PermissionsManager {
 
     public func openMicrophoneSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    public func requestCameraAccess() async -> Bool {
+        let current = AVCaptureDevice.authorizationStatus(for: .video)
+        cameraStatus = current
+        if current == .authorized {
+            return true
+        }
+        if current == .denied || current == .restricted {
+            MBSLog.permissions.warning("Camera denied/restricted (status=\(current.rawValue)), opening settings")
+            openCameraSettings()
+            return false
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+        let granted = await AVCaptureDevice.requestAccess(for: .video)
+        cameraStatus = AVCaptureDevice.authorizationStatus(for: .video)
+        MBSLog.permissions.info("Requested Camera access: granted=\(granted), newStatus=\(self.cameraStatus.rawValue)")
+        return granted
+    }
+
+    public func openCameraSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
             NSWorkspace.shared.open(url)
         }
     }

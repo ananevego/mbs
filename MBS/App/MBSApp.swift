@@ -42,7 +42,8 @@ struct MBSApp: App {
             SettingsView(
                 settingsStore: appState.settingsStore,
                 onMicrophoneConfigChanged: { appState.updateMicrophoneSelection() },
-                onChooseOutputFolder: { appState.chooseOutputFolder() }
+                onChooseOutputFolder: { appState.chooseOutputFolder() },
+                onFloatingCameraWindowToggled: { appState.setFloatingCameraWindowEnabled($0) }
             )
         }
     }

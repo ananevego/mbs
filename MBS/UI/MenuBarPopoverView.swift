@@ -72,6 +72,10 @@ public struct MenuBarPopoverView: View {
 
             Divider()
 
+            cameraSection
+
+            Divider()
+
             audioSection
 
             Divider()
@@ -87,6 +91,9 @@ public struct MenuBarPopoverView: View {
         }
         .padding(14)
         .frame(width: 316)
+        .onAppear {
+            appState.retainPreviewClient()
+        }
         .task {
             appState.openRecorderWindowHandler = { [openWindow] in
                 openWindow(id: "recorder")
@@ -99,7 +106,7 @@ public struct MenuBarPopoverView: View {
             }
         }
         .onDisappear {
-            appState.stopIdleAudioPreviews()
+            appState.releasePreviewClient()
         }
     }
 
@@ -335,6 +342,117 @@ public struct MenuBarPopoverView: View {
                     }
                     .controlSize(.small)
                     .disabled(appState.phase.isActive)
+                }
+            }
+        }
+    }
+
+    private var cameraSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: appState.settings.cameraPreviewEnabled ? "video.fill" : "video.slash")
+                    .frame(width: 18)
+                    .foregroundStyle(appState.settings.cameraPreviewEnabled ? .primary : .secondary)
+
+                Picker("", selection: Binding(
+                    get: { appState.settings.selectedCameraUID ?? "" },
+                    set: { newUID in
+                        appState.settings.selectedCameraUID = newUID.isEmpty ? nil : newUID
+                        appState.updateCameraSelection()
+                    }
+                )) {
+                    Text("Веб-камера (авто)").tag("")
+                    ForEach(appState.availableCameras) { cam in
+                        Text(cam.name).tag(cam.uid)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(maxWidth: 180, alignment: .leading)
+
+                Spacer()
+
+                Toggle("", isOn: Binding(
+                    get: { appState.settings.cameraPreviewEnabled },
+                    set: { newVal in
+                        Task { await appState.toggleCameraPreview(newVal) }
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+
+            if appState.settings.cameraPreviewEnabled {
+                if appState.permissions.hasCameraPermission {
+                    ZStack(alignment: .bottomTrailing) {
+                        CameraPreviewLayerView(
+                            session: appState.cameraSession,
+                            isMirrored: appState.settings.mirrorCameraPreview
+                        )
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 156)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                        )
+
+                        HStack(spacing: 6) {
+                            Button {
+                                appState.settings.mirrorCameraPreview.toggle()
+                            } label: {
+                                Image(systemName: "arrow.left.and.right")
+                                    .font(.caption)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 24, height: 24)
+                                    .background(.black.opacity(0.6), in: Circle())
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Отразить по горизонтали")
+                            .accessibilityLabel("Отразить камеру по горизонтали")
+                        }
+                        .padding(6)
+                    }
+
+                    Toggle("Плавающее окно камеры на экране", isOn: Binding(
+                        get: { appState.settings.showFloatingCameraWindow },
+                        set: { newVal in
+                            appState.setFloatingCameraWindowEnabled(newVal)
+                        }
+                    ))
+                    .font(.callout)
+                    .toggleStyle(.checkbox)
+
+                    if appState.settings.showFloatingCameraWindow {
+                        Toggle("Показывать в записи экрана", isOn: Binding(
+                            get: { appState.settings.includeCameraInRecording },
+                            set: { newVal in
+                                appState.settings.includeCameraInRecording = newVal
+                                appState.updateCameraOverlayPolicy()
+                            }
+                        ))
+                        .font(.callout)
+                        .toggleStyle(.checkbox)
+                        .padding(.leading, 18)
+                    }
+                } else {
+                    HStack {
+                        Text("Нужен доступ к камере")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Разрешить") {
+                            Task {
+                                let granted = await appState.permissions.requestCameraAccess()
+                                if granted {
+                                    await appState.toggleCameraPreview(true)
+                                }
+                            }
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                    }
                 }
             }
         }

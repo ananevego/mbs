@@ -38,6 +38,21 @@ public final class ScreenCaptureEngine: NSObject, @unchecked Sendable {
             ? content.applications.filter { $0.processID == currentPID }
             : []
 
+        // When the user wants the floating camera overlay recorded on screen, explicitly except its SCWindow
+        // so `excludeMBSFromCapture` still hides the popover/HUD/Settings while keeping the camera bubble visible.
+        let exceptedWindows: [SCWindow]
+        if settings.excludeMBSFromCapture &&
+            settings.cameraPreviewEnabled &&
+            settings.showFloatingCameraWindow &&
+            settings.includeCameraInRecording {
+            exceptedWindows = content.windows.filter {
+                $0.owningApplication?.processID == currentPID &&
+                ($0.title ?? "").contains("MBS Camera Preview")
+            }
+        } else {
+            exceptedWindows = []
+        }
+
         switch settings.captureSourceType {
         case .display:
             let display = content.displays.first(where: { $0.displayID == settings.selectedDisplayID })
@@ -45,7 +60,7 @@ public final class ScreenCaptureEngine: NSObject, @unchecked Sendable {
             guard let display else {
                 throw NSError(domain: "com.mbs.capture", code: -1, userInfo: [NSLocalizedDescriptionKey: "Не найден ни один дисплей."])
             }
-            let filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
+            let filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: exceptedWindows)
             let scale = SourceCatalogService.backingScale(for: display.displayID)
             let rawWidth = Int(CGFloat(display.width) * scale)
             let rawHeight = Int(CGFloat(display.height) * scale)
@@ -82,7 +97,7 @@ public final class ScreenCaptureEngine: NSObject, @unchecked Sendable {
                 ? clamped
                 : CGRect(x: 0, y: 0, width: CGFloat(display.width), height: CGFloat(display.height))
 
-            let filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
+            let filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: exceptedWindows)
             let scale = SourceCatalogService.backingScale(for: display.displayID)
             let rawWidth = Int(validRect.width * scale)
             let rawHeight = Int(validRect.height * scale)

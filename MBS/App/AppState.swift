@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Observation
+@preconcurrency import AVFoundation
 
 @MainActor
 @Observable
@@ -26,16 +27,24 @@ public final class AppState {
     public var availableDisplays: [CaptureSourceCatalog.DisplayInfo] = []
     public var availableWindows: [CaptureSourceCatalog.WindowInfo] = []
     public var availableMicrophones: [AudioInputDeviceInfo] = []
+    public var availableCameras: [VideoInputDeviceInfo] = []
 
     public var isSelectingArea: Bool = false
     public var openRecorderWindowHandler: (() -> Void)?
 
     private let micEngine = MicrophoneCaptureEngine()
+    private let cameraEngine = CameraCaptureEngine()
     private let previewSystemTap = SystemAudioTapEngine()
     private let hotkeyManager = HotkeyManager()
     private var activeSession: RecordingSessionCoordinator?
     private var hudController: FloatingHUDWindowController?
+    private var cameraOverlayController: CameraOverlayWindowController?
     private var areaOverlayController: AreaSelectionWindowController?
+    private var activePreviewClients: Int = 0
+
+    public var cameraSession: AVCaptureSession {
+        cameraEngine.session
+    }
 
     public init() {
         Self.activeInstance = self
@@ -93,6 +102,14 @@ public final class AppState {
             startSystemAudioPreviewIfPossible()
         }
 
+        if settings.cameraPreviewEnabled {
+            if permissions.hasCameraPermission {
+                startCameraPreviewIfPossible()
+            } else if permissions.cameraStatus == .denied || permissions.cameraStatus == .restricted {
+                settings.cameraPreviewEnabled = false
+            }
+        }
+
         guard permissions.hasScreenRecordingPermission else { return }
         do {
             let catalog = try await CaptureSourceCatalog.fetchDisplaysAndWindows()
@@ -114,6 +131,66 @@ public final class AppState {
 
     public func refreshAudioDevices() {
         availableMicrophones = AudioHardwareUtils.listInputDevices()
+        availableCameras = CameraCaptureEngine.listVideoDevices()
+    }
+
+    public func toggleCameraPreview(_ enabled: Bool) async {
+        if enabled && !permissions.hasCameraPermission {
+            let granted = await permissions.requestCameraAccess()
+            if !granted {
+                settings.cameraPreviewEnabled = false
+                return
+            }
+        }
+        settings.cameraPreviewEnabled = enabled
+        if enabled {
+            startCameraPreviewIfPossible()
+        } else {
+            stopCameraPreview()
+        }
+    }
+
+    public func updateCameraSelection() {
+        guard settings.cameraPreviewEnabled, permissions.hasCameraPermission else { return }
+        cameraEngine.reconfigure(deviceUID: settings.selectedCameraUID)
+    }
+
+    public func updateCameraOverlayPolicy() {
+        cameraOverlayController?.updateSharingPolicy(includeInRecording: settings.includeCameraInRecording)
+    }
+
+    public func setFloatingCameraWindowEnabled(_ enabled: Bool) {
+        settings.showFloatingCameraWindow = enabled
+        guard settings.cameraPreviewEnabled, permissions.hasCameraPermission else {
+            cameraOverlayController?.hide()
+            return
+        }
+        if enabled {
+            if cameraOverlayController == nil {
+                cameraOverlayController = CameraOverlayWindowController(appState: self)
+            }
+            cameraOverlayController?.show(includeInRecording: settings.includeCameraInRecording)
+        } else {
+            cameraOverlayController?.hide()
+        }
+    }
+
+    private func startCameraPreviewIfPossible() {
+        guard settings.cameraPreviewEnabled, permissions.hasCameraPermission else { return }
+        cameraEngine.start(deviceUID: settings.selectedCameraUID)
+        if settings.showFloatingCameraWindow {
+            if cameraOverlayController == nil {
+                cameraOverlayController = CameraOverlayWindowController(appState: self)
+            }
+            cameraOverlayController?.show(includeInRecording: settings.includeCameraInRecording)
+        } else {
+            cameraOverlayController?.hide()
+        }
+    }
+
+    private func stopCameraPreview() {
+        cameraOverlayController?.hide()
+        cameraEngine.stop()
     }
 
     public func toggleMicrophone(_ enabled: Bool) async {
@@ -426,6 +503,17 @@ public final class AppState {
         }
     }
 
+    public func retainPreviewClient() {
+        activePreviewClients += 1
+    }
+
+    public func releasePreviewClient() {
+        activePreviewClients = max(0, activePreviewClients - 1)
+        if activePreviewClients == 0 {
+            stopIdleAudioPreviews()
+        }
+    }
+
     public func stopIdleAudioPreviews() {
         guard !phase.isActive else { return }
         previewSystemTap.stop()
@@ -434,6 +522,10 @@ public final class AppState {
         systemMeterClipping = false
         micMeterLevel = 0
         micMeterClipping = false
+        // Stop camera hardware when no floating camera window is shown and all UI preview surfaces are closed.
+        if !settings.showFloatingCameraWindow {
+            cameraEngine.stop()
+        }
     }
 
     private func startSystemAudioPreviewIfPossible() {

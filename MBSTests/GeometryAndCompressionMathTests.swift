@@ -62,9 +62,33 @@ final class GeometryAndCompressionMathTests: XCTestCase {
         settings.audioTrackLayout = .separateTracks
         settings.autoCompressMode = .fitUnderLimit
         settings.autoCompressTargetMB = 48
+        settings.cameraPreviewEnabled = true
+        settings.selectedCameraUID = "cam-1"
+        settings.mirrorCameraPreview = false
+        settings.showFloatingCameraWindow = true
+        settings.includeCameraInRecording = false
 
         let data = try JSONEncoder().encode(settings)
         let decoded = try JSONDecoder().decode(RecordingSettings.self, from: data)
         XCTAssertEqual(decoded, settings)
+    }
+
+    func testLegacySettingsJSONDecodesWithoutLosingPreferences() throws {
+        let legacyJSON = """
+        {
+          "captureSourceType": "window",
+          "autoCompressTargetMB": 25,
+          "autoCompressMode": "fitUnderLimit"
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(RecordingSettings.self, from: legacyJSON)
+        XCTAssertEqual(decoded.captureSourceType, .window)
+        XCTAssertEqual(decoded.autoCompressMode, .fitUnderLimit)
+        XCTAssertEqual(decoded.autoCompressTargetMB, 25)
+        XCTAssertFalse(decoded.cameraPreviewEnabled)
+        XCTAssertTrue(decoded.mirrorCameraPreview)
+        XCTAssertFalse(decoded.showFloatingCameraWindow)
+        XCTAssertTrue(decoded.includeCameraInRecording)
     }
 }

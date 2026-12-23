@@ -243,6 +243,12 @@ public struct RecordingSettings: Codable, Equatable, Sendable {
     public var selectedArea: CodableRect?
     public var areaDisplayID: UInt32?
 
+    public var cameraPreviewEnabled: Bool = false
+    public var selectedCameraUID: String?
+    public var mirrorCameraPreview: Bool = true
+    public var showFloatingCameraWindow: Bool = false
+    public var includeCameraInRecording: Bool = true
+
     public var qualityPreset: RecordingQualityPreset = .balanced
     public var customFrameRate: Int = 60
     public var resolutionCap: ResolutionCap = .fhd1080
@@ -270,6 +276,49 @@ public struct RecordingSettings: Codable, Equatable, Sendable {
     public var trashOriginalAfterCompress: Bool = true
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = RecordingSettings()
+
+        captureSourceType = try container.decodeIfPresent(CaptureSourceType.self, forKey: .captureSourceType) ?? defaults.captureSourceType
+        selectedDisplayID = try container.decodeIfPresent(UInt32.self, forKey: .selectedDisplayID)
+        selectedWindowID = try container.decodeIfPresent(UInt32.self, forKey: .selectedWindowID)
+        selectedWindowTitle = try container.decodeIfPresent(String.self, forKey: .selectedWindowTitle)
+        selectedArea = try container.decodeIfPresent(CodableRect.self, forKey: .selectedArea)
+        areaDisplayID = try container.decodeIfPresent(UInt32.self, forKey: .areaDisplayID)
+
+        cameraPreviewEnabled = try container.decodeIfPresent(Bool.self, forKey: .cameraPreviewEnabled) ?? defaults.cameraPreviewEnabled
+        selectedCameraUID = try container.decodeIfPresent(String.self, forKey: .selectedCameraUID)
+        mirrorCameraPreview = try container.decodeIfPresent(Bool.self, forKey: .mirrorCameraPreview) ?? defaults.mirrorCameraPreview
+        showFloatingCameraWindow = try container.decodeIfPresent(Bool.self, forKey: .showFloatingCameraWindow) ?? defaults.showFloatingCameraWindow
+        includeCameraInRecording = try container.decodeIfPresent(Bool.self, forKey: .includeCameraInRecording) ?? defaults.includeCameraInRecording
+
+        qualityPreset = try container.decodeIfPresent(RecordingQualityPreset.self, forKey: .qualityPreset) ?? defaults.qualityPreset
+        customFrameRate = try container.decodeIfPresent(Int.self, forKey: .customFrameRate) ?? defaults.customFrameRate
+        resolutionCap = try container.decodeIfPresent(ResolutionCap.self, forKey: .resolutionCap) ?? defaults.resolutionCap
+        videoCodec = try container.decodeIfPresent(VideoCodecOption.self, forKey: .videoCodec) ?? defaults.videoCodec
+        showCursor = try container.decodeIfPresent(Bool.self, forKey: .showCursor) ?? defaults.showCursor
+        excludeMBSFromCapture = try container.decodeIfPresent(Bool.self, forKey: .excludeMBSFromCapture) ?? defaults.excludeMBSFromCapture
+
+        captureSystemAudio = try container.decodeIfPresent(Bool.self, forKey: .captureSystemAudio) ?? defaults.captureSystemAudio
+        systemAudioVolume = try container.decodeIfPresent(Float.self, forKey: .systemAudioVolume) ?? defaults.systemAudioVolume
+        captureMicrophone = try container.decodeIfPresent(Bool.self, forKey: .captureMicrophone) ?? defaults.captureMicrophone
+        microphoneDeviceUID = try container.decodeIfPresent(String.self, forKey: .microphoneDeviceUID)
+        microphoneVolume = try container.decodeIfPresent(Float.self, forKey: .microphoneVolume) ?? defaults.microphoneVolume
+        enableVoiceIsolation = try container.decodeIfPresent(Bool.self, forKey: .enableVoiceIsolation) ?? defaults.enableVoiceIsolation
+        audioTrackLayout = try container.decodeIfPresent(AudioTrackLayout.self, forKey: .audioTrackLayout) ?? defaults.audioTrackLayout
+
+        outputDirectoryPath = try container.decodeIfPresent(String.self, forKey: .outputDirectoryPath) ?? defaults.outputDirectoryPath
+        containerFormat = try container.decodeIfPresent(ContainerFormat.self, forKey: .containerFormat) ?? defaults.containerFormat
+        showFloatingHUD = try container.decodeIfPresent(Bool.self, forKey: .showFloatingHUD) ?? defaults.showFloatingHUD
+
+        autoCompressMode = try container.decodeIfPresent(AutoCompressMode.self, forKey: .autoCompressMode) ?? defaults.autoCompressMode
+        autoCompressThresholdMB = try container.decodeIfPresent(Int.self, forKey: .autoCompressThresholdMB) ?? defaults.autoCompressThresholdMB
+        autoCompressTargetMB = try container.decodeIfPresent(Int.self, forKey: .autoCompressTargetMB) ?? defaults.autoCompressTargetMB
+        compressionPreset = try container.decodeIfPresent(CompressionPreset.self, forKey: .compressionPreset) ?? defaults.compressionPreset
+        trashOriginalAfterCompress = try container.decodeIfPresent(Bool.self, forKey: .trashOriginalAfterCompress) ?? defaults.trashOriginalAfterCompress
+    }
 
     public var autoCompressSummary: String {
         switch autoCompressMode {
@@ -349,6 +398,18 @@ public struct RecordingItem: Codable, Identifiable, Equatable, Sendable {
 
     public var fileName: String {
         fileURL.lastPathComponent
+    }
+}
+
+public struct VideoInputDeviceInfo: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let uid: String
+    public let name: String
+
+    public init(uid: String, name: String) {
+        self.id = uid
+        self.uid = uid
+        self.name = name
     }
 }
 

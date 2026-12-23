@@ -28,6 +28,8 @@
 	<string>MBS нужен доступ к записи системного звука вместе с экраном.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>MBS нужен доступ к камере для предпросмотра веб-камеры.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>MBS нужен доступ к микрофону для записи голоса вместе с экраном.</string>
 	<key>NSScreenCaptureUsageDescription</key>

@@ -7,22 +7,26 @@ public struct SettingsView: View {
     @Bindable var settingsStore: SettingsStore
     var onMicrophoneConfigChanged: () -> Void
     var onChooseOutputFolder: () -> Void
+    var onFloatingCameraWindowToggled: (Bool) -> Void
 
     public init(
         settingsStore: SettingsStore,
         onMicrophoneConfigChanged: @escaping () -> Void,
-        onChooseOutputFolder: @escaping () -> Void
+        onChooseOutputFolder: @escaping () -> Void,
+        onFloatingCameraWindowToggled: @escaping (Bool) -> Void = { _ in }
     ) {
         self.settingsStore = settingsStore
         self.onMicrophoneConfigChanged = onMicrophoneConfigChanged
         self.onChooseOutputFolder = onChooseOutputFolder
+        self.onFloatingCameraWindowToggled = onFloatingCameraWindowToggled
     }
 
     public var body: some View {
         TabView {
             GeneralSettingsTab(
                 settingsStore: settingsStore,
-                onChooseOutputFolder: onChooseOutputFolder
+                onChooseOutputFolder: onChooseOutputFolder,
+                onFloatingCameraWindowToggled: onFloatingCameraWindowToggled
             )
             .tabItem {
                 Label("Основные", systemImage: "gearshape")
@@ -56,6 +60,7 @@ public struct SettingsView: View {
 private struct GeneralSettingsTab: View {
     @Bindable var settingsStore: SettingsStore
     var onChooseOutputFolder: () -> Void
+    var onFloatingCameraWindowToggled: (Bool) -> Void
 
     var body: some View {
         Form {
@@ -80,6 +85,13 @@ private struct GeneralSettingsTab: View {
 
                 Toggle("Показывать курсор мыши", isOn: $settingsStore.settings.showCursor)
                 Toggle("Исключать окна и звуки MBS из записи", isOn: $settingsStore.settings.excludeMBSFromCapture)
+                Toggle("Отражать веб-камеру зеркально", isOn: $settingsStore.settings.mirrorCameraPreview)
+                Toggle("Плавающее окно веб-камеры поверх экрана", isOn: Binding(
+                    get: { settingsStore.settings.showFloatingCameraWindow },
+                    set: { newVal in
+                        onFloatingCameraWindowToggled(newVal)
+                    }
+                ))
             }
 
             Section("Сохранение") {

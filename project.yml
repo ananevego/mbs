@@ -33,6 +33,7 @@ targets:
         LSMinimumSystemVersion: "15.0"
         LSUIElement: false
         NSMicrophoneUsageDescription: "MBS нужен доступ к микрофону для записи голоса вместе с экраном."
+        NSCameraUsageDescription: "MBS нужен доступ к камере для предпросмотра веб-камеры."
         NSScreenCaptureUsageDescription: "MBS нужен доступ к записи экрана и системного звука."
         NSAudioCaptureUsageDescription: "MBS нужен доступ к записи системного звука вместе с экраном."
         NSHighResolutionCapable: true
@@ -40,6 +41,7 @@ targets:
       path: MBS/MBS.entitlements
       properties:
         com.apple.security.device.audio-input: true
+        com.apple.security.device.camera: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mbs.recorder
