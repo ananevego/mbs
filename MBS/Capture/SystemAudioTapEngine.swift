@@ -5,6 +5,7 @@ import AudioToolbox
 
 /// Captures system-wide audio directly via CoreAudio Process Tap (`macOS 15+ AudioHardwareSystem`),
 /// avoiding ScreenCaptureKit (`replayd`) mid-recording dropouts and capturing audio even in Window/Area modes.
+/// Tracks real hardware/aggregate device sample rates (e.g. 24 kHz AirPods HFP, 44.1 kHz, 48 kHz) dynamically.
 @available(macOS 15.0, *)
 public final class SystemAudioTapEngine: @unchecked Sendable {
     public var onAudioSamples: (@Sendable ([Float]) -> Void)?
@@ -16,13 +17,19 @@ public final class SystemAudioTapEngine: @unchecked Sendable {
 
     private var tap: AudioHardwareTap?
     private var aggregateDevice: AudioHardwareAggregateDevice?
+    private var watchedOutputDeviceID: AudioObjectID = kAudioObjectUnknown
     private var ioProcID: AudioDeviceIOProcID?
+    private var tapBaseASBD = AudioStreamBasicDescription()
     private var inputFormat: AVAudioFormat?
+    private var currentSampleRate: Double = 48_000
     private var bytesPerFrame: Int = 8
     private var isRunning = false
     private var excludeOwnProcess = true
     private var callbackCount: Int64 = 0
     private var loggedAudibleSignal = false
+
+    private var aggRateListenerBlock: AudioObjectPropertyListenerBlock?
+    private var outRateListenerBlock: AudioObjectPropertyListenerBlock?
 
     public init() {}
 
@@ -136,6 +143,16 @@ public final class SystemAudioTapEngine: @unchecked Sendable {
                 tapASBD = virtualFmt
             }
 
+            // CRITICAL: `tap.format` and `inputStream.virtualFormat` often report 48000 Hz even when
+            // the underlying hardware/Bluetooth output device (e.g. AirPods HFP 24 kHz or DAC 44.1 kHz)
+            // runs IOProc at a different rate. Always resolve the real device rate from the aggregate/output clock!
+            let realSampleRate = Self.resolveRealSampleRate(
+                aggregate: createdAgg,
+                output: defaultOutput,
+                fallback: tapASBD.mSampleRate
+            )
+            tapASBD.mSampleRate = realSampleRate
+
             guard let avFormat = AVAudioFormat(streamDescription: &tapASBD) else {
                 try? system.destroyAggregateDevice(createdAgg)
                 try? system.destroyProcessTap(createdTap)
@@ -148,20 +165,27 @@ public final class SystemAudioTapEngine: @unchecked Sendable {
 
             self.tap = createdTap
             self.aggregateDevice = createdAgg
+            self.watchedOutputDeviceID = defaultOutput.id
+            self.tapBaseASBD = tapASBD
             self.inputFormat = avFormat
+            self.currentSampleRate = realSampleRate
             self.bytesPerFrame = max(1, Int(tapASBD.mBytesPerFrame))
             self.callbackCount = 0
             self.loggedAudibleSignal = false
+
+            installSampleRateListeners(aggregateID: createdAgg.id, outputID: defaultOutput.id)
 
             var procID: AudioDeviceIOProcID?
             let status = AudioDeviceCreateIOProcIDWithBlock(&procID, createdAgg.id, ioQueue) { [weak self] _, inInputData, _, _, _ in
                 self?.handleIOInput(inInputData)
             }
             guard status == noErr, let procID else {
+                removeSampleRateListeners()
                 try? system.destroyAggregateDevice(createdAgg)
                 try? system.destroyProcessTap(createdTap)
                 self.tap = nil
                 self.aggregateDevice = nil
+                self.watchedOutputDeviceID = kAudioObjectUnknown
                 self.inputFormat = nil
                 throw NSError(
                     domain: "com.mbs.systemtap",
@@ -173,7 +197,7 @@ public final class SystemAudioTapEngine: @unchecked Sendable {
             self.ioProcID = procID
             try createdAgg.start(IOProcID: procID)
             self.isRunning = true
-            let msg = "SystemAudioTapEngine started (output=\(outputUID), sr=\(tapASBD.mSampleRate), ch=\(tapASBD.mChannelsPerFrame), interleaved=\(avFormat.isInterleaved), bpf=\(self.bytesPerFrame))"
+            let msg = "SystemAudioTapEngine started (output=\(outputUID), realSR=\(realSampleRate), ch=\(tapASBD.mChannelsPerFrame), interleaved=\(avFormat.isInterleaved), bpf=\(self.bytesPerFrame))"
             MBSLog.audio.info("\(msg, privacy: .public)")
             MBSLog.trace("audio", msg)
         } catch {
@@ -185,6 +209,7 @@ public final class SystemAudioTapEngine: @unchecked Sendable {
 
     private func stopLocked() {
         isRunning = false
+        removeSampleRateListeners()
         let system = AudioHardwareSystem.shared
 
         if let agg = aggregateDevice {
@@ -200,18 +225,120 @@ public final class SystemAudioTapEngine: @unchecked Sendable {
             try? system.destroyProcessTap(activeTap)
             tap = nil
         }
+        watchedOutputDeviceID = kAudioObjectUnknown
         inputFormat = nil
     }
 
+    private func installSampleRateListeners(aggregateID: AudioObjectID, outputID: AudioObjectID) {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        let aggBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.refreshLiveSampleRateIfChanged()
+        }
+        aggRateListenerBlock = aggBlock
+        AudioObjectAddPropertyListenerBlock(aggregateID, &addr, ioQueue, aggBlock)
+
+        let outBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.refreshLiveSampleRateIfChanged()
+        }
+        outRateListenerBlock = outBlock
+        AudioObjectAddPropertyListenerBlock(outputID, &addr, ioQueue, outBlock)
+    }
+
+    private func removeSampleRateListeners() {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+
+        if let agg = aggregateDevice, let block = aggRateListenerBlock {
+            AudioObjectRemovePropertyListenerBlock(agg.id, &addr, ioQueue, block)
+            aggRateListenerBlock = nil
+        }
+        if watchedOutputDeviceID != kAudioObjectUnknown, let block = outRateListenerBlock {
+            AudioObjectRemovePropertyListenerBlock(watchedOutputDeviceID, &addr, ioQueue, block)
+            outRateListenerBlock = nil
+        }
+    }
+
+    private func refreshLiveSampleRateIfChanged() {
+        stateLock.withLock {
+            guard isRunning, let agg = aggregateDevice else { return }
+            let newRate = Self.querySampleRate(deviceID: agg.id)
+                ?? (watchedOutputDeviceID != kAudioObjectUnknown ? Self.querySampleRate(deviceID: watchedOutputDeviceID) : nil)
+            guard let newRate, newRate > 0, abs(newRate - currentSampleRate) > 1.0 else { return }
+
+            var updatedASBD = tapBaseASBD
+            updatedASBD.mSampleRate = newRate
+            guard let newFormat = AVAudioFormat(streamDescription: &updatedASBD) else { return }
+
+            let oldRate = currentSampleRate
+            currentSampleRate = newRate
+            inputFormat = newFormat
+            MBSLog.audio.info("SystemAudioTap sample rate changed dynamically: \(oldRate) -> \(newRate)")
+            MBSLog.trace("audio", "SystemAudioTap sample rate changed dynamically: \(oldRate) -> \(newRate)")
+        }
+    }
+
+    private static func resolveRealSampleRate(
+        aggregate: AudioHardwareAggregateDevice,
+        output: AudioHardwareDevice,
+        fallback: Double
+    ) -> Double {
+        if let sr = querySampleRate(deviceID: aggregate.id), sr > 0 {
+            return sr
+        }
+        if let sr = querySampleRate(deviceID: output.id), sr > 0 {
+            return sr
+        }
+        return fallback > 0 ? fallback : MBSStandardAudioFormat.sampleRate
+    }
+
+    private static func querySampleRate(deviceID: AudioObjectID) -> Double? {
+        var actualAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyActualSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var sr: Float64 = 0
+        var size = UInt32(MemoryLayout<Float64>.size)
+        if AudioObjectGetPropertyData(deviceID, &actualAddr, 0, nil, &size, &sr) == noErr, sr > 0 {
+            return sr
+        }
+
+        var nominalAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        if AudioObjectGetPropertyData(deviceID, &nominalAddr, 0, nil, &size, &sr) == noErr, sr > 0 {
+            return sr
+        }
+        return nil
+    }
+
     private func handleIOInput(_ inputData: UnsafePointer<AudioBufferList>) {
-        guard let fmt = inputFormat else { return }
+        // Periodic check (~once per second) in case Bluetooth switched HFP/A2DP without firing nominal rate listener promptly.
+        if callbackCount > 0 && callbackCount % 50 == 0 {
+            refreshLiveSampleRateIfChanged()
+        }
+
+        let (fmt, bpf): (AVAudioFormat?, Int) = stateLock.withLock {
+            (inputFormat, bytesPerFrame)
+        }
+        guard let fmt else { return }
 
         let abl = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inputData))
         guard !abl.isEmpty else { return }
         let firstBuf = abl[0]
         guard firstBuf.mData != nil, firstBuf.mDataByteSize > 0 else { return }
 
-        let frameCount = Int(firstBuf.mDataByteSize) / bytesPerFrame
+        let frameCount = Int(firstBuf.mDataByteSize) / bpf
         guard frameCount > 0 else { return }
 
         guard let pcmBuffer = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(frameCount)) else {
@@ -235,12 +362,12 @@ public final class SystemAudioTapEngine: @unchecked Sendable {
             callbackCount += 1
             if callbackCount == 1 {
                 let (lvl, _) = AudioMeterMath.computeLevel(samples: samples)
-                MBSLog.trace("audio", "First SystemAudioTap IO callback: frames=\(frameCount), outSamples=\(samples.count), level=\(lvl)")
+                MBSLog.trace("audio", "First SystemAudioTap IO callback: frames=\(frameCount), sr=\(fmt.sampleRate), outSamples=\(samples.count), level=\(lvl)")
             } else if !loggedAudibleSignal {
                 let (lvl, _) = AudioMeterMath.computeLevel(samples: samples)
                 if lvl > 0.01 {
                     loggedAudibleSignal = true
-                    MBSLog.trace("audio", "SystemAudioTap audible signal detected! level=\(lvl)")
+                    MBSLog.trace("audio", "SystemAudioTap audible signal detected! sr=\(fmt.sampleRate), level=\(lvl)")
                 }
             }
             onAudioSamples?(samples)

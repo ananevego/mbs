@@ -4,6 +4,7 @@ import CoreAudio
 import Accelerate
 
 /// Independent microphone capture engine providing live VU levels before recording and isolated PCM capture during recording.
+/// Automatically reconfigures on `AVAudioEngineConfigurationChange` (e.g. AirPods switching between 48 kHz A2DP and 24 kHz HFP).
 public final class MicrophoneCaptureEngine: @unchecked Sendable {
     public var onAudioSamples: (@Sendable ([Float]) -> Void)?
     public var onLevelUpdate: (@Sendable (Float, Bool) -> Void)?
@@ -15,6 +16,7 @@ public final class MicrophoneCaptureEngine: @unchecked Sendable {
     private var isRunning = false
     private var currentDeviceUID: String?
     private var voiceProcessingEnabled = false
+    private var configObserver: NSObjectProtocol?
 
     public init() {}
 
@@ -40,11 +42,12 @@ public final class MicrophoneCaptureEngine: @unchecked Sendable {
     private func startLocked(deviceUID: String?, voiceProcessing: Bool) throws {
         guard !isRunning else { return }
 
-        engine = AVAudioEngine()
+        let newEngine = AVAudioEngine()
+        engine = newEngine
         currentDeviceUID = deviceUID
         voiceProcessingEnabled = voiceProcessing
 
-        let inputNode = engine.inputNode
+        let inputNode = newEngine.inputNode
 
         if let uid = deviceUID, let devID = AudioHardwareUtils.deviceID(forUID: uid),
            let audioUnit = inputNode.audioUnit {
@@ -73,6 +76,20 @@ public final class MicrophoneCaptureEngine: @unchecked Sendable {
             )
         }
 
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: newEngine,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async {
+                guard self.isRunning else { return }
+                MBSLog.trace("audio", "AVAudioEngineConfigurationChange detected; reconfiguring microphone")
+                self.stopLocked()
+                try? self.startLocked(deviceUID: self.currentDeviceUID, voiceProcessing: self.voiceProcessingEnabled)
+            }
+        }
+
         // Passing `format: nil` uses the input node's native hardware format dynamically and avoids AVAudioEngine format mismatch crashes/silence.
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             guard let self else { return }
@@ -83,13 +100,18 @@ public final class MicrophoneCaptureEngine: @unchecked Sendable {
             self.onAudioSamples?(samples)
         }
 
-        engine.prepare()
-        try engine.start()
+        newEngine.prepare()
+        try newEngine.start()
         isRunning = true
         MBSLog.audio.info("Microphone engine started (sr=\(hwFormat.sampleRate), ch=\(hwFormat.channelCount))")
+        MBSLog.trace("audio", "Microphone engine started (sr=\(hwFormat.sampleRate), ch=\(hwFormat.channelCount))")
     }
 
     private func stopLocked() {
+        if let observer = configObserver {
+            NotificationCenter.default.removeObserver(observer)
+            configObserver = nil
+        }
         guard isRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()

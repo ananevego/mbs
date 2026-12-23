@@ -69,6 +69,46 @@ final class AudioPipelineTests: XCTestCase {
         XCTAssertGreaterThan(out2!.count, 1500)
     }
 
+    func testResamplerContinuous24kHzStereoStreamMatches48kHzDurationWithoutPitchDrift() throws {
+        let resampler = AudioResampler()
+        var asbd24 = AudioStreamBasicDescription(
+            mSampleRate: 24_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        let fmt24 = try XCTUnwrap(AVAudioFormat(streamDescription: &asbd24))
+
+        var totalOutputFloats = 0
+        var phaseIndex = 0
+        for _ in 0..<25 {
+            let frames = 480 // 20 ms at 24 kHz
+            let buf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: fmt24, frameCapacity: AVAudioFrameCount(frames)))
+            buf.frameLength = AVAudioFrameCount(frames)
+            let ptr = buf.mutableAudioBufferList.pointee.mBuffers.mData!.assumingMemoryBound(to: Float.self)
+            for i in 0..<frames {
+                let t = Double(phaseIndex + i) / 24_000.0
+                let v = Float(sin(2.0 * .pi * 440.0 * t)) * 0.4
+                ptr[i * 2] = v
+                ptr[i * 2 + 1] = v
+            }
+            phaseIndex += frames
+
+            let out = try XCTUnwrap(resampler.convert(pcmBuffer: buf))
+            totalOutputFloats += out.count
+        }
+
+        // 25 * 480 input frames @ 24 kHz = 0.5 s => ~24,000 stereo frames @ 48 kHz = ~48,000 floats
+        let totalOutputFrames = totalOutputFloats / 2
+        XCTAssertGreaterThan(totalOutputFrames, 23_800)
+        XCTAssertLessThanOrEqual(totalOutputFrames, 24_050)
+    }
+
     func testCoordinatorHeartbeatEmitsContinuousChunksWithoutInput() {
         let coordinator = AudioPipelineCoordinator()
         coordinator.configure(
