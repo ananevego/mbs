@@ -133,17 +133,20 @@ public final class RecordingSessionCoordinator {
             coordinator.pushSystemAudioSamples(samples)
         }
 
-        // Try native CoreAudio Process Tap first for reliable system audio across all apps/windows;
-        // fall back to ScreenCaptureKit .audio if Process Tap fails.
+        // Try native CoreAudio Process Tap off the main actor so UI/camera preview stay smooth.
         usingCoreAudioTap = false
         if settings.captureSystemAudio {
-            do {
-                try systemAudioTap.start(excludeCurrentProcess: settings.excludeMBSFromCapture)
-                usingCoreAudioTap = true
-            } catch {
-                MBSLog.audio.warning("CoreAudio Process Tap failed (\(error.localizedDescription, privacy: .public)); falling back to SCStream audio")
-                usingCoreAudioTap = false
-            }
+            let tap = systemAudioTap
+            let excludeSelf = settings.excludeMBSFromCapture
+            usingCoreAudioTap = await Task.detached(priority: .userInitiated) {
+                do {
+                    try tap.start(excludeCurrentProcess: excludeSelf)
+                    return true
+                } catch {
+                    MBSLog.audio.warning("CoreAudio Process Tap failed (\(error.localizedDescription, privacy: .public)); falling back to SCStream audio")
+                    return false
+                }
+            }.value
         }
 
         deviceMonitor.onDefaultOutputChanged = { [weak self] in
@@ -236,9 +239,11 @@ public final class RecordingSessionCoordinator {
         statusTimer = nil
         deviceMonitor.stop()
         micEngine.onAudioSamples = nil
-        systemAudioTap.stop()
-
         await screenEngine.stop()
+        let tapToStop = systemAudioTap
+        await Task.detached(priority: .userInitiated) {
+            tapToStop.stop()
+        }.value
         audioCoordinator.stop()
         compositor.reset()
 
@@ -257,14 +262,21 @@ public final class RecordingSessionCoordinator {
         defer { isReconfiguringAudio = false }
 
         if usingCoreAudioTap {
-            do {
-                try systemAudioTap.restart()
+            let tap = systemAudioTap
+            let restarted = await Task.detached(priority: .userInitiated) {
+                do {
+                    try tap.restart()
+                    return true
+                } catch {
+                    MBSLog.audio.warning("CoreAudio tap restart failed, falling back to SCStream audio: \(error.localizedDescription, privacy: .public)")
+                    return false
+                }
+            }.value
+            if restarted {
                 onAudioWarningChanged?(nil)
                 return
-            } catch {
-                MBSLog.audio.warning("CoreAudio tap restart failed, falling back to SCStream audio: \(error.localizedDescription, privacy: .public)")
-                usingCoreAudioTap = false
             }
+            usingCoreAudioTap = false
         }
 
         do {

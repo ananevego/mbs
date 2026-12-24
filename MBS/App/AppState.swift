@@ -87,18 +87,20 @@ public final class AppState {
 
     public func refreshAllSources() async {
         permissions.refresh()
-        refreshAudioDevices()
+        await refreshDevicesAsync()
+
+        let busyOrActive = phase.isActive || phase == .preparing || phase == .finalizing
 
         if permissions.microphoneStatus == .notDetermined && settings.captureMicrophone {
             let granted = await permissions.requestMicrophoneAccess()
             if granted {
                 startMicPreviewIfPossible()
             }
-        } else if permissions.hasMicrophonePermission && settings.captureMicrophone && !phase.isActive {
+        } else if permissions.hasMicrophonePermission && settings.captureMicrophone && !busyOrActive {
             startMicPreviewIfPossible()
         }
 
-        if settings.captureSystemAudio && !phase.isActive {
+        if settings.captureSystemAudio && !busyOrActive {
             startSystemAudioPreviewIfPossible()
         }
 
@@ -130,8 +132,17 @@ public final class AppState {
     }
 
     public func refreshAudioDevices() {
-        availableMicrophones = AudioHardwareUtils.listInputDevices()
-        availableCameras = CameraCaptureEngine.listVideoDevices()
+        Task {
+            await refreshDevicesAsync()
+        }
+    }
+
+    private func refreshDevicesAsync() async {
+        let (mics, cams) = await Task.detached(priority: .userInitiated) {
+            (AudioHardwareUtils.listInputDevices(), CameraCaptureEngine.listVideoDevices())
+        }.value
+        availableMicrophones = mics
+        availableCameras = cams
     }
 
     public func toggleCameraPreview(_ enabled: Bool) async {
@@ -284,8 +295,11 @@ public final class AppState {
             }
         }
 
-        // Stop idle system audio tap so the recording session owns its dedicated tap exclusively.
-        previewSystemTap.stop()
+        // Stop idle system audio tap off the main actor so UI and camera preview stay smooth.
+        let tapToStop = previewSystemTap
+        await Task.detached(priority: .userInitiated) {
+            tapToStop.stop()
+        }.value
 
         phase = .preparing
         elapsedSeconds = 0
@@ -515,21 +529,25 @@ public final class AppState {
     }
 
     public func stopIdleAudioPreviews() {
-        guard !phase.isActive else { return }
-        previewSystemTap.stop()
-        micEngine.stop()
+        guard !phase.isActive, phase != .preparing, phase != .finalizing else { return }
+        let tapToStop = previewSystemTap
+        let micToStop = micEngine
+        Task.detached(priority: .utility) {
+            tapToStop.stop()
+            micToStop.stop()
+        }
         systemMeterLevel = 0
         systemMeterClipping = false
         micMeterLevel = 0
         micMeterClipping = false
-        // Stop camera hardware when no floating camera window is shown and all UI preview surfaces are closed.
+        // Grace period prevents camera cold-restart lag when switching between popover, window, or recording.
         if !settings.showFloatingCameraWindow {
-            cameraEngine.stop()
+            cameraEngine.stop(afterGracePeriod: 3.0)
         }
     }
 
     private func startSystemAudioPreviewIfPossible() {
-        guard !phase.isActive, settings.captureSystemAudio else { return }
+        guard !phase.isActive, phase != .preparing, phase != .finalizing, settings.captureSystemAudio else { return }
         previewSystemTap.onAudioSamples = { [weak self] samples in
             let (level, clip) = AudioMeterMath.computeLevel(samples: samples)
             Task { @MainActor [weak self] in
@@ -538,10 +556,14 @@ public final class AppState {
                 self.systemMeterClipping = self.settings.captureSystemAudio ? clip : false
             }
         }
-        do {
-            try previewSystemTap.start(excludeCurrentProcess: settings.excludeMBSFromCapture)
-        } catch {
-            MBSLog.trace("audio", "Preview system audio tap start failed: \(error.localizedDescription)")
+        let tap = previewSystemTap
+        let excludeSelf = settings.excludeMBSFromCapture
+        Task.detached(priority: .userInitiated) {
+            do {
+                try tap.start(excludeCurrentProcess: excludeSelf)
+            } catch {
+                MBSLog.trace("audio", "Preview system audio tap start failed: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -550,7 +572,8 @@ public final class AppState {
         if enabled && !phase.isActive {
             startSystemAudioPreviewIfPossible()
         } else if !enabled && !phase.isActive {
-            previewSystemTap.stop()
+            let tap = previewSystemTap
+            Task.detached(priority: .utility) { tap.stop() }
             systemMeterLevel = 0
             systemMeterClipping = false
         }
@@ -569,16 +592,22 @@ public final class AppState {
                 }
             }
         }
-        do {
-            try micEngine.start(
-                deviceUID: settings.microphoneDeviceUID,
-                voiceProcessing: settings.enableVoiceIsolation
-            )
-            if audioWarningMessage?.contains("Микрофон") == true {
-                audioWarningMessage = nil
+        let mic = micEngine
+        let uid = settings.microphoneDeviceUID
+        let vp = settings.enableVoiceIsolation
+        Task.detached(priority: .userInitiated) {
+            do {
+                try mic.start(deviceUID: uid, voiceProcessing: vp)
+                await MainActor.run { [weak self] in
+                    if self?.audioWarningMessage?.contains("Микрофон") == true {
+                        self?.audioWarningMessage = nil
+                    }
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.audioWarningMessage = "Микрофон: \(error.localizedDescription)"
+                }
             }
-        } catch {
-            audioWarningMessage = "Микрофон: \(error.localizedDescription)"
         }
     }
 
